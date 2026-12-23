@@ -72,6 +72,11 @@
   .done h1{font-size:24px;margin:12px 0 6px}
   .done p{color:var(--muted);margin:0 0 18px}
   .sig{text-align:center;color:var(--muted);font-size:14px;margin-top:26px}
+  input.name{width:100%;font:inherit;font-size:16px;padding:12px;border-radius:12px;border:1.5px solid var(--line);background:#fff;color:var(--ink)}
+  input.name:focus{outline:3px solid #F7C77A;outline-offset:2px}
+  .acts{display:flex;gap:22px}
+  .linkbtn.del{color:var(--err)}
+  .linkbtn:disabled{opacity:.5}
   .loading{text-align:center;padding:80px 8px;color:var(--muted)}
   .loading .big{font-size:44px;animation:bob 1.2s ease-in-out infinite}
   @keyframes bob{50%{transform:translateY(-6px)}}
@@ -83,6 +88,7 @@
 <script>
 /* כתובת ממשק הנתונים (Google Apps Script). הגיליון עצמו לא נגיש מכאן. */
 const API = 'https://script.google.com/macros/s/AKfycbwZfBFVyKAdVC4fnlfFF3tnUsD1uAMRyAj65jqgBLBKkdmmT4FfSZt2_NSRL5KU-oKAVQ/exec';
+const GUESTS = new URLSearchParams(location.search).get('g') === '1';
 const TOKEN = (new URLSearchParams(location.search).get('t') || '').trim();
 
 /* ---------- התפריט, לפי אתר המסעדה ---------- */
@@ -170,19 +176,59 @@ function message(emoji, title, text){
 async function load(){
   if (!/^[a-z0-9]{10}$/.test(TOKEN)) return message('🤔','הקישור לא תקין','כדאי לפתוח שוב את הקישור מהמייל.');
   try {
-    const res = await fetch(API + '?api=1&t=' + encodeURIComponent(TOKEN), {redirect:'follow'});
+    const res = await fetch(API + '?api=1&t=' + encodeURIComponent(TOKEN) + (GUESTS ? '&g=1' : ''), {redirect:'follow'});
     const data = await res.json();
     if (!data.ok) return message('🤔','הקישור לא תקין','כדאי לפתוח שוב את הקישור מהמייל.');
-    start(data);
+    if (GUESTS) guestsView(data); else start(data);
   } catch (e) {
     message('😕','לא הצלחנו לטעון את ההזמנה','בדקו את החיבור לאינטרנט ונסו לרענן את הדף.');
   }
 }
 
+/* ---------- אורחים חד-פעמיים (רק מהקישור של שייקה) ---------- */
+const CLOSED_TEXT = 'השינויים לארוחה הזו כבר נסגרו (ב-09:00). לשינוי דחוף אפשר להשיב למייל הסיכום של אנבל.';
+const post = async body => {
+  // text/plain כדי שהדפדפן לא ישלח בקשת preflight, ש-Apps Script לא תומך בה
+  const res = await fetch(API, {method:'POST', redirect:'follow', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify(body)});
+  const r = await res.json();
+  if (!r.ok) throw new Error(r.error || 'save failed');
+  return r;
+};
+const errText = e => e && e.message === 'closed' ? CLOSED_TEXT : 'לא הצלחנו לשמור. נסו שוב בעוד רגע.';
+
+function guestsView(data, savedName){
+  if (!data.date) return message('📅','אין ארוחה בשבוע הקרוב','לא מצאתי ביומן ארוחה משפחתית בשבוע הקרוב, אז אין למה להוסיף אורחים.');
+  const app = document.getElementById('app');
+  app.innerHTML = ''; document.querySelector('.bar')?.remove(); window.scrollTo(0,0);
+  const edit = g => start({token: data.token, date: data.date, person: g || {}, guest: true, back: () => guestsView(data)});
+  app.append(h('header',{class:'hero'}, h('div',{class:'emoji'},'🙋'), h('h1',{},'אורחים לארוחה'),
+    h('p',{},'לארוחה ביום ' + data.date.split('-').reverse().join('.') + ' בלבד. אפשר לשנות עד 09:00 ביום הארוחה.')));
+  if (savedName) app.append(h('div',{class:'legacy', role:'status'}, savedName));
+  if (!data.guests.length) app.append(h('section',{class:'card'}, 'עוד לא נוספו אורחים.'));
+  data.guests.forEach(g => {
+    const err = h('div',{class:'err'});
+    const line = (k, v) => v && v.length ? h('div',{class:'row'}, h('span',{class:'k'},k), h('span',{}, Array.isArray(v) ? v.join(', ') : v)) : '';
+    let sure = false;
+    const del = h('button',{type:'button', class:'linkbtn del', onclick: async () => {
+      if (!sure) { sure = true; del.textContent = 'בטוח? לחיצה נוספת תסיר'; return; }
+      del.disabled = true; del.textContent = 'מסיר…';
+      try { guestsView(await post({t: data.token, guest: {id: g.id, date: data.date, remove: true}}), g.name + ' הוסר/ה מההזמנה.'); }
+      catch (e) { del.disabled = false; sure = false; del.textContent = 'להסיר'; err.textContent = errText(e); }
+    }}, 'להסיר');
+    app.append(h('section',{class:'card summary'}, h('h2',{}, g.name), h('div',{class:'dish'}, show(g.dish)),
+      line('שווארמה', g.meat), line('שיפודים', g.skewers), line('לחם', g.bread), line('בחמגשית', g.hot), line('בפנים', g.inside),
+      line('בצד', g.side), line("צ'יפס", g.chips === 'N/A' ? '' : g.chips), line('הערה', g.note),
+      h('div',{class:'acts'}, h('button',{type:'button', class:'linkbtn', onclick:()=>edit(g)}, 'לשנות ✏️'), del), err));
+  });
+  app.append(signature());
+  if (data.guests.length < 6) document.body.append(h('div',{class:'bar'}, h('div',{class:'inner'},
+    h('button',{type:'button', class:'save', onclick:()=>{edit(null); window.scrollTo(0,0);}}, data.guests.length ? 'להוסיף עוד אורח/ת' : 'להוסיף אורח/ת'))));
+}
+
 function start(DATA){
-  const P = DATA.person || {};
+  const P = DATA.person || {}, GUEST = !!DATA.guest;
   const S = {
-    coming: !!P.coming, noDish: !!P.noDish,
+    name: P.name || '', coming: GUEST || !!P.coming, noDish: !!P.noDish,
     dish: (DISHES.find(d => d.n === P.dish) || {}).n || '',
     legacyDish: DISHES.some(d => d.n === P.dish) ? '' : (P.dish || ''),
     meat: [...(P.meat||[])], skewers: [...(P.skewers||[])], bread: P.bread || '',
@@ -192,7 +238,7 @@ function start(DATA){
     editing: false, cat: '', saving: false, saved: false, tried: false
   };
   S.cat = (DISHES.find(d => d.n === S.dish) || {}).cat || CATS[0];
-  if (!S.dish) S.editing = true;
+  if (!S.dish || GUEST) S.editing = true;
   // פריטים שהיו שמורים אבל לא מופיעים בתפריט – נשארים כאפשרות מסומנת (רק למנה המקורית)
   const INIT_DISH = S.dish, extras = {};
   const dishObj = () => DISHES.find(d => d.n === S.dish);
@@ -233,6 +279,7 @@ function start(DATA){
   function problems(){
     const out = {};
     if (!S.coming) return out;
+    if (GUEST && !S.name.trim()) out.name = 'צריך לכתוב שם';
     const d = dishObj();
     if (!d) { out.dish = 'בחרו מנה'; return out; }
     d.g.forEach(k => {
@@ -259,7 +306,7 @@ function start(DATA){
       if (keys.includes('chips')) add("צ'יפס", S.chips);
     }
     return h('section',{class:'card summary'},
-      h('h2',{}, 'המנה שלי'),
+      h('h2',{}, GUEST ? 'המנה' : 'המנה שלי'),
       h('div',{class:'dish'}, d ? show(d.n) : (S.legacyDish || 'עוד לא נבחרה מנה')),
       rows,
       h('button',{type:'button', class:'linkbtn', onclick:()=>{S.editing = true; render(); setTimeout(()=>document.getElementById('editor')?.scrollIntoView({behavior:'smooth',block:'start'}),50);}}, 'לשנות משהו ✏️')
@@ -324,17 +371,23 @@ function start(DATA){
       app.append(h('div',{class:'done'},
         h('div',{class:'big'}, S.coming ? '🥙' : '👋'),
         h('h1',{}, S.coming ? 'נשמר, תודה ' + P.name + '!' : (S.noDish ? 'קיבלנו, ' + P.name + '. נתראה בארוחה!' : 'קיבלנו, ' + P.name + '. נתראה בפעם הבאה!')),
-        h('p',{}, S.coming ? 'ההזמנה שלך תיכנס להזמנה המשפחתית. אפשר לחזור לקישור ולשנות עד שלישי ב-10:00.' : 'אם תתחרט/י, אפשר לחזור לקישור ולשנות עד שלישי ב-10:00.'),
+        h('p',{}, S.coming ? 'ההזמנה שלך תיכנס להזמנה המשפחתית. אפשר לחזור לקישור ולשנות עד שלישי ב-09:00.' : 'אם תתחרט/י, אפשר לחזור לקישור ולשנות עד שלישי ב-09:00.'),
         h('button',{type:'button', class:'linkbtn', onclick:()=>{S.saved = false; render(); window.scrollTo(0,0);}}, 'חזרה להזמנה')
       ), signature());
       bar(false); return;
     }
     const errs = problems();
-    app.append(
+    if (GUEST) {
+      const nm = h('input',{class:'name', id:'gname', type:'text', maxlength:'40', autocomplete:'off', 'aria-label':'שם האורח/ת'});
+      nm.value = S.name; nm.addEventListener('input', e => S.name = e.target.value);
+      app.append(h('header',{class:'hero'}, h('div',{class:'emoji'},'🙋'), h('h1',{}, P.id ? 'שינוי המנה של ' + P.name : 'אורח/ת חדש/ה'),
+        h('button',{type:'button', class:'linkbtn', onclick: DATA.back}, '→ חזרה לרשימת האורחים')),
+        h('section',{class:'card'}, h('h2',{}, 'איך קוראים לאורח/ת?'), nm, S.tried && errs.name ? h('div',{class:'err'}, errs.name) : ''));
+    } else app.append(
       h('header',{class:'hero'},
         h('div',{class:'emoji'},'🥙'),
         h('h1',{}, 'היי ' + P.name + ' 👋'),
-        h('p',{}, 'ההזמנה לארוחת הצהריים המשפחתית ביום שלישי. אפשר לשנות עד שלישי ב-10:00.')
+        h('p',{}, 'ההזמנה לארוחת הצהריים המשפחתית ביום שלישי. אפשר לשנות עד שלישי ב-09:00.')
       ),
       h('section',{class:'card'},
         h('h2',{}, 'מצטרפים השבוע?'),
@@ -346,12 +399,14 @@ function start(DATA){
       )
     );
     if (S.coming) {
-      if (dishObj() || S.legacyDish) app.append(summaryCard());
+      if (!GUEST && (dishObj() || S.legacyDish)) app.append(summaryCard());
       if (S.editing) app.append(editorCard(errs));
       const ta = h('textarea',{id:'note', placeholder:'למשל: בלי בצל, קצת יותר חריף…', maxlength:'300'});
       ta.value = S.note; ta.addEventListener('input', e => S.note = e.target.value);
-      app.append(h('section',{class:'card'}, h('h2',{}, 'בקשה מיוחדת השבוע (לא חובה)'), ta));
+      app.append(h('section',{class:'card'}, h('h2',{}, GUEST ? 'הערה למטבח (לא חובה)' : 'בקשה מיוחדת השבוע (לא חובה)'), ta));
     }
+    if (DATA.canGuests) app.append(h('section',{class:'card'}, h('h2',{}, 'מגיעים אורחים?'),
+      h('button',{type:'button', class:'linkbtn', style:'padding-top:0', onclick:()=>{location.search = '?t=' + TOKEN + '&g=1';}}, 'להוסיף אורחים להזמנה 🙋')));
     app.append(signature());
     bar(true);
   }
@@ -382,15 +437,16 @@ function start(DATA){
     };
     S.saving = true; bar(true);
     try {
-      // text/plain כדי שהדפדפן לא ישלח בקשת preflight, ש-Apps Script לא תומך בה
-      const res = await fetch(API, {method:'POST', redirect:'follow', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify({t: DATA.token, order})});
-      const r = await res.json();
-      if (!r.ok) throw new Error(r.error || 'save failed');
+      if (GUEST) {
+        const data = await post({t: DATA.token, guest: {id: P.id, date: DATA.date, name: S.name.trim(), ...order}});
+        return guestsView(data, S.name.trim() + (P.id ? ': השינוי נשמר ✓' : ' נוסף/ה להזמנה ✓'));
+      }
+      await post({t: DATA.token, order});
       S.saving = false; S.saved = true; render(); window.scrollTo(0,0);
     } catch (e) {
       S.saving = false; bar(true);
       const inner = document.querySelector('.bar .inner');
-      inner && inner.prepend(h('div',{class:'err', style:'text-align:center;margin-bottom:8px'}, 'לא הצלחנו לשמור. נסו שוב בעוד רגע.'));
+      inner && inner.prepend(h('div',{class:'err', style:'text-align:center;margin-bottom:8px'}, errText(e)));
     }
   }
 
